@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<!-- hello123 -->
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Advanced Image Mask Painter</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #5c5c5c;
+    }
+    .toolbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      z-index: 9999;
+      background: #ddd;
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid #bbb;
+    }
+
+    .toolbar label {
+      font-size: 0.9em;
+      margin-right: 5px;
+    }
+    .toolbar input[type="range"] {
+      vertical-align: middle;
+    }
+    .toolbar button {
+      padding: 6px 12px;
+      border: none;
+      cursor: pointer;
+      background: #ccc;
+      border-radius: 3px;
+      font-size: 0.9em;
+    }
+    .toolbar button.active {
+      background: #888;
+      color: #fff;
+    }
+    .canvas-layer {
+      position: absolute;
+      left: 0;
+      z-index: 1;
+    }
+
+    #canvasView.hidden {
+      visibility: hidden;
+      pointer-events: none;
+      height: 0;
+      overflow: hidden;
+    }
+
+    #canvasView.visible {
+      visibility: visible;
+      pointer-events: auto;
+      height: auto;
+    }
+
+    #canvasContainer {
+      position: relative;
+      margin: 0 auto !important;
+      display: flex !important;
+      justify-content: center;
+      align-items: center;
+      max-width: 100% !important;
+      max-height: 600px !important;
+      background: #464646 !important;
+      border: 1px solid #646464 !important;
+      padding-top: 8px; /* or match your toolbar height */
+      transform-origin: top left;
+    }
+
+    #backgroundCanvas, #maskCanvas, #brushPreviewCanvas {
+      position: absolute;
+      left: 0;
+      z-index: 1;
+      }
+    #maskCanvas {
+      z-index: 2;
+      cursor: none;
+      }
+    #brushPreviewCanvas {
+      z-index: 3;
+      pointer-events: none;
+      }
+    #maskResults {
+      margin-top: 120px; /* or match your toolbar height */
+      padding: 20px;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+    }
+
+    #maskResults canvas {
+      border: 1px solid white;
+      background: #444;
+      max-width: 200px;
+      height: auto;
+    }
+    #brushPreviewCanvas {
+      z-index: 3;
+      pointer-events: none;
+    }
+
+  </style>
+</head>
+<script>
+  function sendHeightToParent() {
+    const height = document.body.scrollHeight;
+    parent.postMessage({ type: 'iframeHeight', height }, '*');
+  }
+
+  window.addEventListener('load', () => {
+    // Initial height
+    sendHeightToParent();
+
+    // Now document.body exists
+    const resizeObserver = new ResizeObserver(sendHeightToParent);
+    resizeObserver.observe(document.body);
+  });
+</script>
+
+
+<body>
+  <div class="toolbar" id="toolbar">
+    <label>Upload Image:
+      <input type="file" id="imageLoader" accept="image/*">
+    </label>
+    <button id="toolDraw" class="active">Draw</button>
+    <button id="toolErase">Erase</button>
+    <button id="toolPan">Pan</button>
+    <label>Color:
+      <input type="color" id="colorPicker" value="#ff0000">
+    </label>
+    <label>Brush Size:
+      <input type="range" id="brushSize" min="1" max="50" value="10">
+    </label>
+        <label>Max Brush Size:
+      <input type="number" id="maxBrushSize" min="1" value="50" style="width:60px">
+    </label>
+    <label>Mask Opacity:
+      <input type="range" id="opacityRange" min="0" max="1" step="0.01" value="0.5">
+    </label>
+    <button id="resetView">Reset View</button>
+    <button id="fitToScreenBtn">Fit to Screen</button>
+    <button id="undoBtn">Undo</button>
+    <button id="redoBtn">Redo</button>
+    <button id="calcMasks">Calculate Masks</button>
+    <button id="downloadMasks">Download All Masks</button>
+    <button id="saveProjectBtn">Save Project</button>
+    <select id="loadProjectDropdown">
+      <option value="">Load Project</option>
+    </select>
+    <button id="toggleViewBtn">Show Masks</button>
+  </div>
+  <div id="canvasView" class="visible">
+    <div id="canvasContainer">
+      <canvas id="backgroundCanvas" class="canvas-layer"></canvas>
+      <canvas id="maskCanvas" class="canvas-layer"></canvas>
+      <canvas id="brushPreviewCanvas" class="canvas-layer"></canvas>    
+    </div>
+  </div>
+  <div id="maskResults" style="display: none;"></div>
+
+  <script>
+    const imageLoader = document.getElementById('imageLoader');
+    const opacityRange = document.getElementById('opacityRange');
+    const colorPicker = document.getElementById('colorPicker');
+    const brushSizeSlider = document.getElementById('brushSize');
+    const maxBrushInput = document.getElementById('maxBrushSize');
+    maxBrushInput.addEventListener('input', e => {
+      const max = parseInt(e.target.value, 10) || 1;
+      brushSizeSlider.max = max;
+    });
+    const resetViewBtn = document.getElementById('resetView');
+    const calcMasksButton = document.getElementById('calcMasks');
+    const downloadMasksBtn = document.getElementById('downloadMasks');
+    const undoBtn = document.getElementById('undoBtn');
+    const redoBtn = document.getElementById('redoBtn');
+    const toolDrawBtn = document.getElementById('toolDraw');
+    const toolEraseBtn = document.getElementById('toolErase');
+    const toolPanBtn = document.getElementById('toolPan');
+    const maskResults = document.getElementById('maskResults');
+
+    const backgroundCanvas = document.getElementById('backgroundCanvas');
+    const maskCanvas = document.getElementById('maskCanvas');
+    const brushPreviewCanvas = document.getElementById('brushPreviewCanvas');
+    // ✅ Set default dimensions so the canvas is always visible
+    backgroundCanvas.width = 1024;
+    backgroundCanvas.height = 512;
+    maskCanvas.width = 1024;
+    maskCanvas.height = 512;
+    brushPreviewCanvas.width = 1024;
+    brushPreviewCanvas.height = 512;
+
+    const canvasContainer = document.getElementById('canvasContainer');
+    const bgCtx = backgroundCanvas.getContext('2d');
+    const maskCtx = maskCanvas.getContext('2d');
+    const brushPreviewCtx = brushPreviewCanvas.getContext('2d');
+
+    let offscreenCanvas = document.createElement('canvas');
+    let offscreenCtx = offscreenCanvas.getContext('2d');
+
+    let mode = "draw";
+    let currentColor = colorPicker.value;
+    let brushSize = parseInt(brushSizeSlider.value);
+    let usedColors = new Set();
+    let drawing = false;
+    let lastX = 0, lastY = 0;
+    let isPanning = false;
+    let offsetX = 0, offsetY = 0;
+    let scale = 1;
+    let generatedMasks = {};
+    let undoStack = [];
+    let redoStack = [];
+
+
+
+    function updateCanvasOffset() {
+      const toolbar = document.getElementById('toolbar');
+      const offset = toolbar.offsetHeight;
+      document.querySelectorAll('.canvas-layer').forEach(canvas => {
+        canvas.style.top = offset + 'px';
+      });
+    }
+
+    // Run once and on resize
+    window.addEventListener('load', updateCanvasOffset);
+    window.addEventListener('resize', updateCanvasOffset);
+
+    function saveState() {
+      undoStack.push(offscreenCtx.getImageData(0, 0, offscreenCanvas.width, offscreenCanvas.height));
+      redoStack = [];
+    }
+    function undo() {
+      if (undoStack.length > 0) {
+        redoStack.push(offscreenCtx.getImageData(0, 0, offscreenCanvas.width, offscreenCanvas.height));
+        const imageData = undoStack.pop();
+        offscreenCtx.putImageData(imageData, 0, 0);
+        updateMaskCanvasDisplay();
+      }
+    }
+    function redo() {
+      if (redoStack.length > 0) {
+        undoStack.push(offscreenCtx.getImageData(0, 0, offscreenCanvas.width, offscreenCanvas.height));
+        const imageData = redoStack.pop();
+        offscreenCtx.putImageData(imageData, 0, 0);
+        updateMaskCanvasDisplay();
+      }
+    }
+
+    undoBtn.addEventListener('click', undo);
+    redoBtn.addEventListener('click', redo);
+
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+      }
+    });
+
+    function updateTransform() {
+      const transformValue = `translate(${offsetX}px, ${offsetY}px) scale(${scale})`;
+
+      backgroundCanvas.style.transform = transformValue;
+      maskCanvas.style.transform = transformValue;
+      brushPreviewCanvas.style.transform = transformValue;
+
+      backgroundCanvas.style.transformOrigin = "top left";
+      maskCanvas.style.transformOrigin = "top left";
+      brushPreviewCanvas.style.transformOrigin = "top left";
+    }
+
+    updateTransform();
+
+    function updateToolButtons() {
+      toolDrawBtn.classList.toggle('active', mode === "draw");
+      toolEraseBtn.classList.toggle('active', mode === "erase");
+      toolPanBtn.classList.toggle('active', mode === "pan");
+    }
+
+    function updateMaskCanvasDisplay() {
+      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+      maskCtx.globalAlpha = parseFloat(opacityRange.value);
+      maskCtx.drawImage(offscreenCanvas, 0, 0);
+      maskCtx.globalAlpha = 1;
+    }
+
+
+    const toggleViewBtn = document.getElementById('toggleViewBtn');
+    const canvasView = document.getElementById('canvasView');
+
+    toggleViewBtn.addEventListener('click', () => {
+      const showingCanvas = canvasView.classList.contains('visible');
+
+      canvasView.classList.toggle('visible', !showingCanvas);
+      canvasView.classList.toggle('hidden', showingCanvas);
+      maskResults.style.display = showingCanvas ? 'block' : 'none';
+      toggleViewBtn.textContent = showingCanvas ? 'Show Canvas' : 'Show Masks';
+
+      if (!showingCanvas) {
+        updateMaskCanvasDisplay();
+        requestAnimationFrame(() => {
+          brushPreviewCanvas.width = maskCanvas.width;
+          brushPreviewCanvas.height = maskCanvas.height;
+        });
+      }
+    });
+
+
+    imageLoader.addEventListener('change', (e) => {
+      // —— NEW: reset everything for a brand-new image
+      usedColors.clear();
+      undoStack    = [];redoStack    = [];
+      generatedMasks = {};
+      // hide/clear any previously calculated masks
+      maskResults.innerHTML = '';
+      canvasView.classList.add('visible');
+      canvasView.classList.remove('hidden');
+      toggleViewBtn.textContent = 'Show Masks';
+      offscreenCtx.clearRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
+      updateMaskCanvasDisplay();
+
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(event) {
+        const img = new Image();
+        img.onload = function() {
+          let width = img.width;
+          let height = img.height;
+
+          const containerMaxWidth = document.querySelector('.gradio-container')?.clientWidth || 800;
+          const containerMaxHeight = 600;
+          scale = Math.min(containerMaxWidth / width, containerMaxHeight / height, 1);
+
+
+
+          // Set actual container size (not scaled)
+          canvasContainer.style.width = width + 'px';
+          canvasContainer.style.height = height + 'px';
+          canvasContainer.style.margin = '0 auto';
+          canvasContainer.style.display = 'block';
+
+          // Reset zoom position
+          offsetX = 0;
+          offsetY = 0;
+          updateTransform(); // ✅ Only call once
+
+          // 🧱 Set actual canvas dimensions
+          backgroundCanvas.width = width;
+          maskCanvas.width = width;
+          brushPreviewCanvas.width = width;
+          offscreenCanvas.width = width;
+
+          backgroundCanvas.height = height;
+          maskCanvas.height = height;
+          brushPreviewCanvas.height = height;
+          offscreenCanvas.height = height;
+
+          bgCtx.clearRect(0, 0, width, height);
+          bgCtx.drawImage(img, 0, 0);
+          offscreenCtx.clearRect(0, 0, width, height);
+          updateMaskCanvasDisplay();
+        };
+        img.src = event.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+ 
+    opacityRange.addEventListener('input', updateMaskCanvasDisplay);
+    colorPicker.addEventListener('change', e => currentColor = e.target.value);
+    brushSizeSlider.addEventListener('input', e => brushSize = parseInt(e.target.value));
+    resetViewBtn.addEventListener('click', () => { scale = 1; offsetX = 0; offsetY = 0; updateTransform(); });
+    resetViewBtn.addEventListener('click', () => { scale = 1; offsetX = 0; offsetY = 0; updateTransform(); });
+    toolDrawBtn.addEventListener('click', () => { mode = "draw"; updateToolButtons(); });
+    toolEraseBtn.addEventListener('click', () => { mode = "erase"; updateToolButtons(); });
+    toolPanBtn.addEventListener('click', () => { mode = "pan"; updateToolButtons(); });
+
+    maskCanvas.addEventListener('mousedown', (e) => {
+      const rect = maskCanvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / scale;
+      const y = (e.clientY - rect.top) / scale;
+
+      if (mode === "pan") {
+        isPanning = true;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+      } else if (mode === "draw" || mode === "erase") {
+        saveState();
+        drawing = true;
+        lastX = x;
+        lastY = y;
+        if (mode === "draw") usedColors.add(currentColor);
+      }
+    });
+
+    maskCanvas.addEventListener('mousemove', (e) => {
+      const rect = maskCanvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / scale;
+      const y = (e.clientY - rect.top) / scale;
+
+      brushPreviewCanvas.width = maskCanvas.width;
+      brushPreviewCanvas.height = maskCanvas.height;
+      brushPreviewCtx.clearRect(0, 0, brushPreviewCanvas.width, brushPreviewCanvas.height);
+
+      if (mode === 'draw' || mode === 'erase') {
+        brushPreviewCtx.beginPath();
+        brushPreviewCtx.arc(x, y, brushSize / 2, 0, Math.PI * 2);
+        brushPreviewCtx.fillStyle = mode === 'draw' ? currentColor + '55' : 'rgba(0,0,0,0)';
+        brushPreviewCtx.strokeStyle = '#000';
+        brushPreviewCtx.lineWidth = 1;
+        brushPreviewCtx.setLineDash(mode === 'erase' ? [4, 2] : []);
+        brushPreviewCtx.fill();
+        brushPreviewCtx.stroke();
+        brushPreviewCtx.setLineDash([]);
+      }
+
+      if (drawing) {
+        offscreenCtx.lineWidth = brushSize;
+        offscreenCtx.lineCap = "round";
+        offscreenCtx.globalCompositeOperation = (mode === "draw") ? "source-over" : "destination-out";
+        offscreenCtx.strokeStyle = (mode === "draw") ? currentColor : "rgba(0,0,0,1)";
+        offscreenCtx.beginPath();
+        offscreenCtx.moveTo(lastX, lastY);
+        offscreenCtx.lineTo(x, y);
+        offscreenCtx.stroke();
+        lastX = x;
+        lastY = y;
+        updateMaskCanvasDisplay();
+      }
+    });
+
+    maskCanvas.addEventListener('mouseup', () => { drawing = false; isPanning = false; });
+    maskCanvas.addEventListener('mouseout', () => { drawing = false; isPanning = false; });
+
+    canvasContainer.addEventListener('wheel', (e) => {
+      e.preventDefault(); // ✅ Prevent page scroll
+      const zoomFactor = Math.exp(-e.deltaY / 1000);
+      const rect = canvasContainer.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+
+      const canvasX = (mouseX - offsetX) / scale;
+      const canvasY = (mouseY - offsetY) / scale;
+
+      scale *= zoomFactor;
+      offsetX = mouseX - canvasX * scale;
+      offsetY = mouseY - canvasY * scale;
+
+      updateTransform();
+    }, { passive: false }); // ✅ This is step 2
+   
+    
+    const fitToScreenBtn = document.getElementById('fitToScreenBtn');
+    fitToScreenBtn.addEventListener('click', () => {
+      const containerMaxWidth = document.querySelector('.gradio-container')?.clientWidth || window.innerWidth;
+      const containerMaxHeight = 600;
+      scale = Math.min(containerMaxWidth / backgroundCanvas.width, containerMaxHeight / backgroundCanvas.height, 1);
+      offsetX = 0;
+      offsetY = 0;
+      updateTransform();
+    });
+
+
+    function hexToRgba(hex) {
+      hex = hex.replace('#','');
+      return {
+        r: parseInt(hex.substring(0,2), 16),
+        g: parseInt(hex.substring(2,4), 16),
+        b: parseInt(hex.substring(4,6), 16),
+        a: 255
+      };
+    }
+
+    function isColorMatch(r1, g1, b1, a1, r2, g2, b2, a2, tolerance = 20) {
+      return Math.abs(r1 - r2) <= tolerance &&
+             Math.abs(g1 - g2) <= tolerance &&
+             Math.abs(b1 - b2) <= tolerance &&
+             Math.abs(a1 - a2) <= tolerance;
+    }
+
+    function isMaskEmpty(imageData) {
+      const data = imageData.data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > 0) return false;
+      }
+      return true;
+    }
+
+
+    function saveMaskToBackend(filename, base64data) {
+      fetch("/masked_scheduler/save_mask_to_temp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: filename, data: base64data })
+      })
+        .then(res => res.json())
+        .then(data => console.log("Mask saved:", data))
+        .catch(err => console.error("Save failed:", err));
+    }
+
+
+
+    downloadMasksBtn.addEventListener('click', () => {
+      const payload = [];
+
+      for (let key in generatedMasks) {
+        const canvas = generatedMasks[key];
+        const base64 = canvas.toDataURL('image/png');
+        payload.push({
+          filename: `mask_${key.replace('#', '')}.png`,
+          data: base64
+        });
+      }
+
+      // Send to your masked-scheduler sync endpoint
+      fetch("/masked_scheduler/sync_masks_to_temp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ masks: payload })
+      })
+        .then(res => res.json())
+        .then(data => console.log("Mask sync result:", data))
+        .catch(err => console.error("Sync failed:", err));
+    });
+
+
+
+    // NEW load and save masks stufferino
+    const saveProjectBtn = document.getElementById('saveProjectBtn');
+    const loadProjectDropdown = document.getElementById('loadProjectDropdown');
+
+    function getCanvasDataURL(canvas) {
+      return canvas.toDataURL('image/png');
+    }
+
+    saveProjectBtn.addEventListener('click', () => {
+      const name = prompt("Enter a name for your project:");
+      if (!name) return;
+
+      const background = getCanvasDataURL(backgroundCanvas);
+      const maskLayer = getCanvasDataURL(offscreenCanvas);
+
+      fetch("/save_project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          background,
+          maskLayer
+        })
+      })
+      .then(res => res.json())
+      .then(data => {
+        console.log("Saved project:", data);
+        refreshProjectList(); // Update dropdown
+      });
+    });
+
+    function refreshProjectList() {
+      fetch("/load_project_list")
+        .then(res => res.json())
+        .then(projects => {
+          loadProjectDropdown.innerHTML = '<option value="">Load Project</option>';
+          projects.forEach(p => {
+            const opt = document.createElement('option');
+            opt.value = p;
+            opt.textContent = p;
+            loadProjectDropdown.appendChild(opt);
+          });
+        });
+    }
+
+
+    function rebuildUsedColors() {
+      usedColors.clear();
+      const data = offscreenCtx.getImageData(0, 0, offscreenCanvas.width, offscreenCanvas.height).data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 0) {
+          usedColors.add(rgbToHex(data[i], data[i+1], data[i+2]));
+        }
+      }
+    }
+
+
+    loadProjectDropdown.addEventListener('change', () => {
+      const selected = loadProjectDropdown.value;
+      if (!selected) return;
+
+      fetch(`/load_project?name=${encodeURIComponent(selected)}`)
+        .then(res => res.json())
+        .then(data => {
+          const bgImg = new Image();
+          const maskImg = new Image();
+
+          bgImg.onload = function() {
+            const width  = bgImg.width;
+            const height = bgImg.height;
+
+            // 1) Compute scale & resize everything just like in your upload handler
+            const containerMaxWidth  = document.querySelector('.gradio-container')?.clientWidth || 800;
+            const containerMaxHeight = 600;
+            scale = Math.min(containerMaxWidth / width, containerMaxHeight / height, 1);
+
+            canvasContainer.style.width  = width  + 'px';
+            canvasContainer.style.height = height + 'px';
+            canvasContainer.style.display = 'block';
+
+            offsetX = 0; 
+            offsetY = 0; 
+            updateTransform();
+
+            // resize ALL canvases—including the offscreen
+            [ backgroundCanvas, maskCanvas, brushPreviewCanvas, offscreenCanvas ]
+              .forEach(c => { c.width = width; c.height = height; });
+
+            // draw the background
+            bgCtx.clearRect(0, 0, width, height);
+            bgCtx.drawImage(bgImg, 0, 0);
+
+            // **now** that the offscreen buffer is the right size, draw the mask
+            maskImg.onload = function() {
+              offscreenCtx.clearRect(0, 0, width, height);
+              offscreenCtx.drawImage(maskImg, 0, 0);
+              updateMaskCanvasDisplay();
+
+              // rebuild usedColors so Calculate Masks will pick it up
+              usedColors.clear();
+              const d = offscreenCtx.getImageData(0, 0, width, height).data;
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i + 3] > 0) {
+                  usedColors.add(rgbToHex(d[i], d[i+1], d[i+2]));
+                }
+              }
+            };
+            maskImg.src = data.maskLayer;
+          };
+
+          bgImg.src = data.background;
+        });
+    });
+
+    window.addEventListener('load', refreshProjectList); // Load available projects at start
+
+
+
+    
+  calcMasksButton.addEventListener('click', () => {
+    const width = offscreenCanvas.width;
+    const height = offscreenCanvas.height;
+    const imageData = offscreenCtx.getImageData(0, 0, width, height);
+    const data = imageData.data;
+
+    generatedMasks = {}; // Clear out old masks
+
+    // Build mask ImageData objects
+    let targetColors = {};
+    usedColors.forEach(hex => { targetColors[hex] = hexToRgba(hex); });
+    let masks = {};
+    for (let key in targetColors) {
+      masks[key] = offscreenCtx.createImageData(width, height);
+      for (let i = 0; i < masks[key].data.length; i += 4) {
+        masks[key].data[i+3] = 255;
+      }
+    }
+    // Fill mask pixels
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i+1], b = data[i+2], a = data[i+3];
+      if (a === 0) continue;
+      for (let key in targetColors) {
+        const t = targetColors[key];
+        if (isColorMatch(r, g, b, a, t.r, t.g, t.b, t.a)) {
+          masks[key].data[i]   =
+          masks[key].data[i+1] =
+          masks[key].data[i+2] = 255;
+          masks[key].data[i+3] = 255;
+        }
+      }
+    }
+
+    // Clear & prepare UI container
+    maskResults.innerHTML = '<div style="display: flex; flex-wrap: wrap; gap: 10px;"></div>';
+    const resultsWrapper = maskResults.querySelector('div');
+
+
+    // ✳️ dedupe tracker
+    const seenMasks = new Set();
+
+    // Render each mask
+    for (let key in masks) {
+      if (isMaskEmpty(masks[key])) continue;
+
+
+
+
+      // 1️⃣ full-res mask canvas (for download/send)
+      const canvas = document.createElement('canvas');
+      canvas.width  = width;
+      canvas.height = height;
+      canvas.getContext('2d').putImageData(masks[key], 0, 0);
+
+      // 2️⃣ fingerprint & skip duplicates
+      const fingerprint = canvas.toDataURL();
+      if (seenMasks.has(fingerprint)) continue;
+      seenMasks.add(fingerprint);
+
+      // 2️⃣ small preview, preserving aspect ratio
+      const preview = document.createElement('canvas');
+      preview.width  = 128;
+      preview.height = Math.round(128 * (height / width));
+      const ctx = preview.getContext('2d');
+      ctx.drawImage(canvas, 0, 0, preview.width, preview.height);
+
+      // 3️⃣ build UI container
+      const container = document.createElement('div');
+      container.style.display = 'flex';
+      container.style.flexDirection = 'column';
+      container.style.alignItems = 'center';
+      container.style.width = '140px';
+
+      const label = document.createElement('div');
+      label.textContent = key;
+      label.style.fontSize = '0.8em';
+      label.style.color = 'white';
+      label.style.marginBottom = '4px';
+
+      container.appendChild(label);
+      container.appendChild(preview);
+      resultsWrapper.appendChild(container);
+
+      // 4️⃣ store full-size canvas for download/send
+      generatedMasks[key] = canvas;
+    }
+  });
+  </script>
+</body>
+</html>
